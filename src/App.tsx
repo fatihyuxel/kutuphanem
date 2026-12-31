@@ -48,6 +48,7 @@ import { fieldClass } from './components/formStyles';
 
 const EMPTY_BOOKCASES: Bookcase[] = [];
 const EMPTY_ITEMS: ShelfItem[] = [];
+const EMPTY_BOOKS: BookItem[] = [];
 
 type OpenSheet = 'add' | 'decor' | 'stats' | 'settings' | null;
 
@@ -83,6 +84,11 @@ export default function App() {
   }, [], EMPTY_BOOKCASES);
 
   const items = useLiveQuery(() => db.items.toArray(), [], EMPTY_ITEMS);
+  const allBooks = useLiveQuery(
+    async () => (await db.items.where('kind').equals('book').toArray()).filter(isBookItem),
+    [],
+    EMPTY_BOOKS,
+  );
   const settingsRow = useLiveQuery(() => db.settings.get('singleton'), []);
   const settings: AppSettings = settingsRow ? { ...DEFAULT_SETTINGS, ...settingsRow } : DEFAULT_SETTINGS;
 
@@ -222,6 +228,13 @@ export default function App() {
   const handleBookDeleted = useCallback(() => {
     setActiveBookId(null);
     setDetailOpen(false);
+  }, []);
+
+  const handleOpenExistingBook = useCallback((existing: BookItem) => {
+    setActiveBookcaseId(existing.bookcaseId);
+    setActiveBookId(existing.id);
+    setDetailOpen(false);
+    setSheet(null);
   }, []);
 
   const closeSheet = useCallback(() => setSheet(null), []);
@@ -448,6 +461,7 @@ export default function App() {
       <BookDetailSheet
         book={detailOpen ? activeBook : null}
         bookcases={bookcases}
+        existingBooks={allBooks}
         onClose={handleCloseDetail}
         onDeleted={handleBookDeleted}
       />
@@ -455,8 +469,10 @@ export default function App() {
         open={sheet === 'add'}
         onClose={closeSheet}
         bookcases={bookcases}
+        existingBooks={allBooks}
         defaultBookcaseId={activeBookcase?.id ?? 'bc-1'}
         defaultShelfIndex={0}
+        onOpenExistingBook={handleOpenExistingBook}
       />
       <DecorPickerSheet
         open={sheet === 'decor'}

@@ -13,7 +13,7 @@ import {
   Search,
   Zap,
 } from 'lucide-react';
-import type { BookStatus, Bookcase } from '../types/library';
+import type { BookItem, BookStatus, Bookcase } from '../types/library';
 import { addBook, deleteCoverBlob, saveCoverBlob } from '../db/database';
 import {
   buildCoverCandidates,
@@ -24,6 +24,11 @@ import {
   type OpenLibrarySearchResult,
 } from '../services/openLibrary';
 import { calculateBookHeight, isValidIsbn, normalizeIsbn } from '../utils/bookGeometry';
+import {
+  DuplicateBookError,
+  findDuplicateBook,
+  formatBookLocation,
+} from '../utils/bookDuplicate';
 import { compressImageToBlob, extractSpinePaletteFromBlob, FALLBACK_SPINE_PALETTE } from '../utils/coverUtils';
 import { STATUS_LABELS, STATUS_ORDER, clampRating } from '../utils/bookUi';
 import { Sheet } from './Sheet';
@@ -42,8 +47,10 @@ interface AddBookSheetProps {
   open: boolean;
   onClose: () => void;
   bookcases: readonly Bookcase[];
+  existingBooks: readonly BookItem[];
   defaultBookcaseId: string;
   defaultShelfIndex?: number;
+  onOpenExistingBook: (book: BookItem) => void;
 }
 
 interface NewBookDraft {
@@ -442,8 +449,10 @@ export function AddBookSheet({
   open,
   onClose,
   bookcases,
+  existingBooks,
   defaultBookcaseId,
   defaultShelfIndex = 0,
+  onOpenExistingBook,
 }: AddBookSheetProps) {
   const [tab, setTab] = useState<AddTab>('search');
 
@@ -483,6 +492,25 @@ export function AddBookSheet({
   // Kaydetme
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [saveDuplicate, setSaveDuplicate] = useState<BookItem | null>(null);
+
+  const isbnTypedDuplicate = findDuplicateBook(existingBooks, {
+    title: '',
+    author: '',
+    isbn: isbnInput,
+  });
+  const pickedDuplicate = picked
+    ? findDuplicateBook(existingBooks, {
+        title: picked.title,
+        author: picked.author,
+        isbn: picked.isbn,
+      })
+    : null;
+  const manualDuplicate = findDuplicateBook(existingBooks, {
+    title: manual.title,
+    author: manual.author,
+    isbn: manual.isbn,
+  });
 
   // Sayfa açılınca formu sıfırla.
   useEffect(() => {
@@ -510,6 +538,7 @@ export function AddBookSheet({
     setManualCoverBusy(false);
     setSaving(false);
     setSaveError('');
+    setSaveDuplicate(null);
   }, [open, defaultBookcaseId, defaultShelfIndex, replacePickedCover, replaceManualCover]);
 
   // Barkod sekmesi açılınca kamerayı başlat.
@@ -564,15 +593,49 @@ export function AddBookSheet({
         setIsbnError('ISBN 10 veya 13 hane olmalı ve sağlama toplamı tutmalı.');
         return;
       }
+      const duplicateByIsbn = findDuplicateBook(existingBooks, {
+        title: '',
+        author: '',
+        isbn: normalized,
+      });
+      if (duplicateByIsbn) {
+        setIsbnError('');
+        setSaveError('');
+        setSaveDuplicate(null);
+        setPicked(null);
+        replacePickedCover(null);
+        return;
+      }
       isbnBusyRef.current = true;
       setIsbnBusy(true);
       setIsbnError('');
       setSaveError('');
+      setSaveDuplicate(null);
       replacePickedCover(null);
       try {
         const lookup = await lookupByIsbn(normalized);
         if (!lookup) {
           setIsbnError('Bu ISBN ile Open Library’de kayıt bulunamadı. Bilgileri Elle Ekle sekmesinden girebilirsin.');
+          return;
+        }
+        const duplicateByMeta = findDuplicateBook(existingBooks, {
+          title: lookup.title,
+          author: lookup.author,
+          isbn: lookup.isbn,
+        });
+        if (duplicateByMeta) {
+          setPicked({
+            ...emptyDraft(defaultBookcaseId, defaultShelfIndex),
+            title: lookup.title,
+            author: lookup.author.trim() || 'Bilinmeyen yazar',
+            pages: lookup.pages ? String(lookup.pages) : '200',
+            publishedYear: lookup.publishedYear ? String(lookup.publishedYear) : '',
+            isbn: lookup.isbn,
+            summary: lookup.summary,
+            heightSeed: lookup.isbn,
+          });
+          setCameraRunning(false);
+          setCameraStatus('idle');
           return;
         }
         const blob = await fetchCoverBlob(lookup.coverCandidates);
@@ -598,7 +661,7 @@ export function AddBookSheet({
         setIsbnBusy(false);
       }
     },
-    [defaultBookcaseId, defaultShelfIndex, replacePickedCover],
+    [defaultBookcaseId, defaultShelfIndex, existingBooks, replacePickedCover],
   );
 
   const lookupRef = useRef(runIsbnLookup);
@@ -731,6 +794,15 @@ export function AddBookSheet({
 
   const handlePickSearchResult = async (result: OpenLibrarySearchResult) => {
     if (pickBusyKey) return;
+    const duplicate = findDuplicateBook(existingBooks, {
+      title: result.title,
+      author: result.author,
+      isbn: result.isbns[0],
+    });
+    if (duplicate) {
+      onOpenExistingBook(duplicate);
+      return;
+    }
     setPickBusyKey(result.key);
     setPickError('');
     setSaveError('');
@@ -813,7 +885,19 @@ export function AddBookSheet({
     }
     const shelfIndex = Math.min(Math.max(0, draft.shelfIndex), bookcase.shelfCount - 1);
 
+    const duplicate = findDuplicateBook(existingBooks, {
+      title,
+      author,
+      isbn: draft.isbn.trim() || undefined,
+    });
+    if (duplicate) {
+      setSaveDuplicate(duplicate);
+      setSaveError(`Bu kitap zaten ${formatBookLocation(duplicate, bookcases)} konumunda var.`);
+      return;
+    }
+
     setSaving(true);
+    setSaveDuplicate(null);
     let coverId: string | undefined;
     try {
       if (cover) {
@@ -843,7 +927,15 @@ export function AddBookSheet({
       onClose();
     } catch (cause) {
       if (coverId) void deleteCoverBlob(coverId).catch(() => undefined);
-      setSaveError(cause instanceof Error ? cause.message : 'Kitap rafa eklenemedi.');
+      if (cause instanceof DuplicateBookError) {
+        setSaveDuplicate(cause.existingBook);
+        setSaveError(
+          `Bu kitap zaten ${formatBookLocation(cause.existingBook, bookcases)} konumunda var.`,
+        );
+      } else {
+        setSaveDuplicate(null);
+        setSaveError(cause instanceof Error ? cause.message : 'Kitap rafa eklenemedi.');
+      }
     } finally {
       setSaving(false);
     }
@@ -871,27 +963,60 @@ export function AddBookSheet({
   const updatePicked = (patch: Partial<NewBookDraft>) => {
     setPicked((previous) => (previous ? { ...previous, ...patch } : previous));
     setSaveError('');
+    setSaveDuplicate(null);
+  };
+
+  const renderDuplicateBanner = (book: BookItem | null) => {
+    if (!book) return null;
+    return (
+      <div
+        role="alert"
+        data-duplicate-warning="add"
+        className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-wine/40 bg-wine/10 px-3 py-2 text-xs font-medium text-wine"
+      >
+        <span>Bu kitap zaten {formatBookLocation(book, bookcases)} konumunda var.</span>
+        <button
+          type="button"
+          onClick={() => onOpenExistingBook(book)}
+          className="shrink-0 rounded-lg border border-wine/50 bg-paper px-2.5 py-1 text-[11px] font-semibold text-wine transition-colors hover:bg-wine/10"
+        >
+          Mevcut kitaba git
+        </button>
+      </div>
+    );
   };
 
   const renderPickedPreview = (backLabel: string, onBack: () => void) => {
     if (!picked) return null;
+    const duplicate = pickedDuplicate ?? saveDuplicate;
     return (
       <div>
         <div className="mb-3 flex items-center justify-between gap-2">
-          <button type="button" onClick={onBack} className={quietButtonClass}>
+          <button
+            type="button"
+            onClick={() => {
+              setSaveError('');
+              setSaveDuplicate(null);
+              onBack();
+            }}
+            className={quietButtonClass}
+          >
             <ArrowLeft size={14} aria-hidden="true" />
             {backLabel}
           </button>
           <span className="text-xs font-medium text-ink-muted">Bilgileri düzenleyip rafa ekle</span>
         </div>
-        <BookFields
-          draft={picked}
-          onChange={updatePicked}
-          bookcases={bookcases}
-          coverPreview={pickedCover?.url ?? null}
-          disabled={saving}
-        />
-        {saveError ? (
+        {renderDuplicateBanner(duplicate)}
+        <div className={duplicate ? 'mt-3' : ''}>
+          <BookFields
+            draft={picked}
+            onChange={updatePicked}
+            bookcases={bookcases}
+            coverPreview={pickedCover?.url ?? null}
+            disabled={saving}
+          />
+        </div>
+        {saveError && !duplicate ? (
           <p role="alert" className="mt-3 rounded-xl border border-wine/40 bg-wine/10 px-3 py-2 text-xs font-medium text-wine">
             {saveError}
           </p>
@@ -903,7 +1028,7 @@ export function AddBookSheet({
           <button
             type="button"
             onClick={() => void saveDraft(picked, pickedCover)}
-            disabled={saving}
+            disabled={saving || Boolean(duplicate)}
             className={primaryButtonClass}
           >
             {saving ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : null}
@@ -995,11 +1120,19 @@ export function AddBookSheet({
                   ? `https://covers.openlibrary.org/b/id/${result.coverId}-M.jpg`
                   : null;
                 const isBusy = pickBusyKey === result.key;
+                const duplicate = findDuplicateBook(existingBooks, {
+                  title: result.title,
+                  author: result.author,
+                  isbn: result.isbns[0],
+                });
                 return (
                   <li key={result.key}>
                     <button
                       type="button"
-                      onClick={() => void handlePickSearchResult(result)}
+                      onClick={() => {
+                        if (duplicate) onOpenExistingBook(duplicate);
+                        else void handlePickSearchResult(result);
+                      }}
                       disabled={pickBusyKey !== null}
                       className="flex w-full items-center gap-3 rounded-2xl border border-frame-line bg-paper p-2.5 text-left transition-colors hover:border-brass disabled:cursor-wait disabled:opacity-60"
                     >
@@ -1028,6 +1161,14 @@ export function AddBookSheet({
                           {result.firstPublishYear ?? 'Yıl yok'}
                           {result.pages ? `, ${result.pages} sayfa` : ''}
                         </span>
+                        {duplicate ? (
+                          <span
+                            data-duplicate-badge="search"
+                            className="mt-1 inline-flex rounded-full bg-wine/10 px-2 py-0.5 text-[10px] font-semibold text-wine"
+                          >
+                            Kitaplığında var · {formatBookLocation(duplicate, bookcases)}
+                          </span>
+                        ) : null}
                       </span>
                       <span className="flex size-7 shrink-0 items-center justify-center text-ink-muted">
                         {isBusy ? (
@@ -1182,7 +1323,10 @@ export function AddBookSheet({
                 type="text"
                 inputMode="numeric"
                 value={isbnInput}
-                onChange={(event) => setIsbnInput(event.target.value)}
+                onChange={(event) => {
+                  setIsbnInput(event.target.value);
+                  setIsbnError('');
+                }}
                 placeholder="978..."
                 className={fieldClass}
                 disabled={isbnBusy}
@@ -1207,6 +1351,7 @@ export function AddBookSheet({
             </p>
           ) : null}
         </form>
+        {renderDuplicateBanner(isbnTypedDuplicate)}
 
         {picked ? (
           <div className="mt-4">
@@ -1220,39 +1365,46 @@ export function AddBookSheet({
     );
   };
 
-  const renderManualTab = () => (
-    <div>
-      <BookFields
-        draft={manual}
-        onChange={(patch) => {
-          setManual((previous) => ({ ...previous, ...patch }));
-          setSaveError('');
-        }}
-        bookcases={bookcases}
-        coverPreview={manualCover?.url ?? null}
-        showCoverPicker
-        coverBusy={manualCoverBusy}
-        onCoverFile={handleManualCoverFile}
-        disabled={saving}
-      />
-      {saveError ? (
-        <p role="alert" className="mt-3 rounded-xl border border-wine/40 bg-wine/10 px-3 py-2 text-xs font-medium text-wine">
-          {saveError}
-        </p>
-      ) : null}
-      <div className="mt-4 flex items-center justify-end border-t border-frame-line/70 pt-4">
-        <button
-          type="button"
-          onClick={() => void saveDraft(manual, manualCover)}
-          disabled={saving || manualCoverBusy}
-          className={primaryButtonClass}
-        >
-          {saving ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : null}
-          {saving ? 'Rafa ekleniyor…' : 'Rafa ekle'}
-        </button>
+  const renderManualTab = () => {
+    const duplicate = manualDuplicate ?? saveDuplicate;
+    return (
+      <div>
+        {renderDuplicateBanner(duplicate)}
+        <div className={duplicate ? 'mt-3' : ''}>
+          <BookFields
+            draft={manual}
+            onChange={(patch) => {
+              setManual((previous) => ({ ...previous, ...patch }));
+              setSaveError('');
+              setSaveDuplicate(null);
+            }}
+            bookcases={bookcases}
+            coverPreview={manualCover?.url ?? null}
+            showCoverPicker
+            coverBusy={manualCoverBusy}
+            onCoverFile={handleManualCoverFile}
+            disabled={saving}
+          />
+        </div>
+        {saveError && !duplicate ? (
+          <p role="alert" className="mt-3 rounded-xl border border-wine/40 bg-wine/10 px-3 py-2 text-xs font-medium text-wine">
+            {saveError}
+          </p>
+        ) : null}
+        <div className="mt-4 flex items-center justify-end border-t border-frame-line/70 pt-4">
+          <button
+            type="button"
+            onClick={() => void saveDraft(manual, manualCover)}
+            disabled={saving || manualCoverBusy || Boolean(duplicate)}
+            className={primaryButtonClass}
+          >
+            {saving ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : null}
+            {saving ? 'Rafa ekleniyor…' : 'Rafa ekle'}
+          </button>
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <Sheet
@@ -1275,7 +1427,11 @@ export function AddBookSheet({
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => setTab(entry.id)}
+              onClick={() => {
+                setTab(entry.id);
+                setSaveError('');
+                setSaveDuplicate(null);
+              }}
               className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-semibold transition-colors sm:text-sm ${
                 active ? 'bg-shelf text-paper-bright shadow-sm' : 'text-ink-muted hover:text-ink'
               }`}

@@ -35,6 +35,8 @@ export interface BookItem {
   /** Raf sırası. 0 en üst raf, 3 en alt raftır. */
   shelfIndex: number;
   order: number;
+  /** Raf içinde soldaki öğeyle aradaki isteğe bağlı boşluk. */
+  gapBefore?: number;
   title: string;
   author: string;
   isbn?: string;
@@ -65,6 +67,8 @@ export interface DecorItem {
   /** Raf sırası. 0 en üst raf, 3 en alt raftır. */
   shelfIndex: number;
   order: number;
+  /** Raf içinde soldaki öğeyle aradaki isteğe bağlı boşluk. */
+  gapBefore?: number;
   decorType: DecorType;
   lit?: boolean;
 }

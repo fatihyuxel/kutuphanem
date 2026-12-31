@@ -7,6 +7,7 @@ import { useCoverUrl } from '../hooks/useCoverUrl';
 import { compressImageToBlob, extractSpinePaletteFromBlob } from '../utils/coverUtils';
 import { buildCoverCandidates, fetchCoverBlob, lookupByIsbn, searchBooks } from '../services/openLibrary';
 import { isValidIsbn } from '../utils/bookGeometry';
+import { DuplicateBookError, findDuplicateBook, formatBookLocation } from '../utils/bookDuplicate';
 import {
   CLOTH_SWATCHES,
   STATUS_LABELS,
@@ -32,6 +33,7 @@ import {
 interface BookDetailSheetProps {
   book: BookItem | null;
   bookcases: readonly Bookcase[];
+  existingBooks: readonly BookItem[];
   onClose: () => void;
   onDeleted: () => void;
 }
@@ -76,7 +78,13 @@ function createDraft(book: BookItem): BookDraft {
   };
 }
 
-export function BookDetailSheet({ book, bookcases, onClose, onDeleted }: BookDetailSheetProps) {
+export function BookDetailSheet({
+  book,
+  bookcases,
+  existingBooks,
+  onClose,
+  onDeleted,
+}: BookDetailSheetProps) {
   const lastBookRef = useRef<BookItem | null>(null);
   if (book) lastBookRef.current = book;
   const shown = book ?? lastBookRef.current;
@@ -94,6 +102,7 @@ export function BookDetailSheet({ book, bookcases, onClose, onDeleted }: BookDet
           key={shown.id}
           book={shown}
           bookcases={bookcases}
+          existingBooks={existingBooks}
           onClose={onClose}
           onDeleted={onDeleted}
         />
@@ -105,11 +114,12 @@ export function BookDetailSheet({ book, bookcases, onClose, onDeleted }: BookDet
 interface BookDetailFormProps {
   book: BookItem;
   bookcases: readonly Bookcase[];
+  existingBooks: readonly BookItem[];
   onClose: () => void;
   onDeleted: () => void;
 }
 
-function BookDetailForm({ book, bookcases, onClose, onDeleted }: BookDetailFormProps) {
+function BookDetailForm({ book, bookcases, existingBooks, onClose, onDeleted }: BookDetailFormProps) {
   const [draft, setDraft] = useState<BookDraft>(() => createDraft(book));
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
@@ -125,6 +135,14 @@ function BookDetailForm({ book, bookcases, onClose, onDeleted }: BookDetailFormP
 
   const selectedBookcase = bookcases.find((entry) => entry.id === draft.bookcaseId) ?? bookcases[0];
   const shelfCount = selectedBookcase?.shelfCount ?? 4;
+  const duplicateBook = findDuplicateBook(
+    existingBooks,
+    { title: draft.title, author: draft.author, isbn: draft.isbn },
+    book.id,
+  );
+  const duplicateMessage = duplicateBook
+    ? `Bu kitap zaten ${formatBookLocation(duplicateBook, bookcases)} konumunda var.`
+    : '';
 
   const patchDraft = (patch: Partial<BookDraft>) => {
     setDraft((previous) => ({ ...previous, ...patch }));
@@ -230,6 +248,16 @@ function BookDetailForm({ book, bookcases, onClose, onDeleted }: BookDetailFormP
       publishedYear = year;
     }
 
+    const duplicate = findDuplicateBook(
+      existingBooks,
+      { title, author, isbn: draft.isbn.trim() || undefined },
+      book.id,
+    );
+    if (duplicate) {
+      setError(`Bu kitap zaten ${formatBookLocation(duplicate, bookcases)} konumunda var.`);
+      return;
+    }
+
     let finishedAt = fromDateInputValue(draft.finishedDate);
     if (draft.status === 'read' && !finishedAt) finishedAt = new Date().toISOString();
 
@@ -261,7 +289,11 @@ function BookDetailForm({ book, bookcases, onClose, onDeleted }: BookDetailFormP
       });
       setSavedNotice('Değişiklikler kaydedildi.');
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Kayıt sırasında bir sorun oluştu.');
+      if (cause instanceof DuplicateBookError) {
+        setError(`Bu kitap zaten ${formatBookLocation(cause.existingBook, bookcases)} konumunda var.`);
+      } else {
+        setError(cause instanceof Error ? cause.message : 'Kayıt sırasında bir sorun oluştu.');
+      }
     } finally {
       setSaving(false);
     }
@@ -285,9 +317,18 @@ function BookDetailForm({ book, bookcases, onClose, onDeleted }: BookDetailFormP
 
   return (
     <div className="pb-1">
-      {error ? (
+      {error && error !== duplicateMessage ? (
         <p role="alert" className="mb-3 rounded-xl border border-wine/40 bg-wine/10 px-3 py-2 text-xs font-medium text-wine">
           {error}
+        </p>
+      ) : null}
+      {duplicateMessage ? (
+        <p
+          role="alert"
+          data-duplicate-warning="detail"
+          className="mb-3 rounded-xl border border-wine/40 bg-wine/10 px-3 py-2 text-xs font-medium text-wine"
+        >
+          {duplicateMessage}
         </p>
       ) : null}
 
@@ -657,7 +698,12 @@ function BookDetailForm({ book, bookcases, onClose, onDeleted }: BookDetailFormP
       ) : null}
 
       <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-frame-line/70 pt-4">
-        <button type="button" onClick={handleSave} disabled={isBusy} className={`${primaryButtonClass} min-w-[168px] flex-1 sm:flex-none`}>
+        <button
+          type="button"
+          onClick={handleSave}
+          disabled={isBusy || Boolean(duplicateBook)}
+          className={`${primaryButtonClass} min-w-[168px] flex-1 sm:flex-none`}
+        >
           {saving ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : null}
           {saving ? 'Kaydediliyor…' : 'Değişiklikleri kaydet'}
         </button>

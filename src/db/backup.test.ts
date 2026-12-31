@@ -53,6 +53,28 @@ describe('buildBackupPayload', () => {
     expect(payload.items[0]).toMatchObject({ kind: 'book', quotes: book.quotes.slice(0, -1) });
     expect(payload.bookcases[0]!.name).toBe('1. Kitaplık — Okuduklarım');
   });
+
+  it('gapBefore değerini 0..1200 aralığına sıkıştırır ve geçersizleri atar', () => {
+    const seed = createSeedLibrary();
+    const book = seed.items.find((item): item is BookItem => item.kind === 'book')!;
+    const high = { ...book, id: 'book-high', gapBefore: 5000 };
+    const negative = { ...book, id: 'book-negative', gapBefore: -20 };
+    const decimal = { ...book, id: 'book-decimal', gapBefore: 45.6 };
+    const invalid = { ...book, id: 'book-invalid', gapBefore: Number.NaN };
+
+    const payload = buildBackupPayload({
+      bookcases: seed.bookcases,
+      items: [high, negative, decimal, invalid],
+      settings: seed.settings,
+      covers: [],
+      exportedAt: '2026-12-31T10:00:00.000Z',
+    });
+
+    expect(payload.items[0]?.gapBefore).toBe(1200);
+    expect('gapBefore' in payload.items[1]!).toBe(false);
+    expect(payload.items[2]?.gapBefore).toBe(46);
+    expect('gapBefore' in payload.items[3]!).toBe(false);
+  });
 });
 
 describe('parseBackupPayload', () => {
@@ -74,6 +96,22 @@ describe('parseBackupPayload', () => {
     expect('extra' in parsed).toBe(false);
     expect((parsed.items[0] as BookItem).heightPx).toBe(166);
     expect('extra' in parsed.items[0]!).toBe(false);
+  });
+
+  it('içe aktarılan gapBefore değerini güvenle sınırlar veya atar', () => {
+    const raw = JSON.parse(JSON.stringify(makePayload())) as Record<string, unknown>;
+    const items = raw.items as Record<string, unknown>[];
+    items.push({ ...items[0], id: 'book-gap-high', gapBefore: 9999 });
+    items.push({ ...items[0], id: 'book-gap-zero', gapBefore: 0 });
+    items.push({ ...items[0], id: 'book-gap-negative', gapBefore: -8 });
+    items.push({ ...items[0], id: 'book-gap-text', gapBefore: '40' });
+
+    const parsed = parseBackupPayload(raw);
+    const byId = new Map(parsed.items.map((item) => [item.id, item]));
+    expect(byId.get('book-gap-high')?.gapBefore).toBe(1200);
+    expect('gapBefore' in byId.get('book-gap-zero')!).toBe(false);
+    expect('gapBefore' in byId.get('book-gap-negative')!).toBe(false);
+    expect('gapBefore' in byId.get('book-gap-text')!).toBe(false);
   });
 
   it('bozuk sürüm, JSON ve eksik alanları reddeder', () => {

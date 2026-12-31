@@ -11,6 +11,8 @@ import {
   type ShelfItem,
 } from '../types/library';
 import { createSeedLibrary, SEED_SETTINGS } from '../data/seedLibrary';
+import { DuplicateBookError, findDuplicateBook } from '../utils/bookDuplicate';
+import { compactSourceShelfAfterRemoval, SHELF_MAX_GAP } from '../utils/shelfLayout';
 import {
   blobToDataUrl,
   buildBackupPayload,
@@ -56,6 +58,17 @@ export type BookPatch = Partial<
   Omit<BookItem, 'id' | 'kind' | 'bookcaseId' | 'shelfIndex' | 'order' | 'createdAt'>
 >;
 
+export type ShelfLayoutUpdate = Pick<ShelfItem, 'id' | 'order' | 'gapBefore'>;
+
+function storedGapBefore(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  return Math.min(SHELF_MAX_GAP, Math.max(0, Math.round(value)));
+}
+
+function storedOrder(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+}
+
 function createId(prefix: string): string {
   const uuid = globalThis.crypto?.randomUUID?.();
   if (uuid) return `${prefix}-${uuid}`;
@@ -88,17 +101,6 @@ async function getShelfItems(bookcaseId: string, shelfIndex: number): Promise<Sh
     .filter((item) => item.shelfIndex === shelfIndex)
     .toArray();
   return items.sort((left, right) => left.order - right.order || left.id.localeCompare(right.id));
-}
-
-/** Bir rafın sıra değerlerini 0'dan başlayarak ardışık hâle getirir. */
-async function compactShelfOrder(bookcaseId: string, shelfIndex: number): Promise<void> {
-  const items = await getShelfItems(bookcaseId, shelfIndex);
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index]!;
-    if (item.order !== index) {
-      await db.items.update(item.id, { order: index });
-    }
-  }
 }
 
 /** İlk açılışta kitaplık boşsa demo verileri yazar. Yeni kayıt eklendiyse true döner. */
@@ -157,6 +159,14 @@ export async function addBook(input: NewBookInput): Promise<BookItem> {
     if (!bookcase) throw new Error('Kitap eklenecek kitaplık bulunamadı.');
     assertShelfIndex(input.shelfIndex, bookcase.shelfCount);
 
+    const existingBooks = await db.items.where('kind').equals('book').toArray();
+    const duplicate = findDuplicateBook(existingBooks as BookItem[], {
+      title: input.title,
+      author: input.author,
+      isbn: input.isbn,
+    });
+    if (duplicate) throw new DuplicateBookError(duplicate);
+
     let order = input.order;
     if (order === undefined) {
       const shelfItems = await getShelfItems(input.bookcaseId, input.shelfIndex);
@@ -168,6 +178,7 @@ export async function addBook(input: NewBookInput): Promise<BookItem> {
       id: input.id ?? createId('book'),
       kind: 'book',
       order,
+      gapBefore: storedGapBefore(input.gapBefore),
       quotes: [...input.quotes],
       createdAt: input.createdAt ?? new Date().toISOString(),
     };
@@ -194,6 +205,21 @@ export async function updateBook(id: string, patch: BookPatch): Promise<BookItem
       createdAt: existing.createdAt,
       quotes: patch.quotes ? [...patch.quotes] : [...existing.quotes],
     };
+
+    if (
+      updated.title !== existing.title ||
+      updated.author !== existing.author ||
+      (updated.isbn ?? '') !== (existing.isbn ?? '')
+    ) {
+      const existingBooks = await db.items.where('kind').equals('book').toArray();
+      const duplicate = findDuplicateBook(
+        existingBooks as BookItem[],
+        { title: updated.title, author: updated.author, isbn: updated.isbn },
+        id,
+      );
+      if (duplicate) throw new DuplicateBookError(duplicate);
+    }
+
     await db.items.put(updated);
     return updated;
   });
@@ -208,7 +234,9 @@ export async function deleteItem(id: string): Promise<void> {
       await db.covers.delete(item.coverBlobId);
     }
     await db.items.delete(id);
-    await compactShelfOrder(item.bookcaseId, item.shelfIndex);
+    const shelfItems = await getShelfItems(item.bookcaseId, item.shelfIndex);
+    const remaining = compactSourceShelfAfterRemoval(shelfItems, id);
+    if (remaining.length > 0) await db.items.bulkPut(remaining);
   });
 }
 
@@ -262,8 +290,66 @@ export async function reorderShelfItems(
 }
 
 /**
+ * Sürükle-bırak sonucunu tek işlemde kaydeder. Hedef rafın sırası ve boşlukları
+ * targetLayout içinden yazılır. Raf değişiyorsa kaynak raf sourceLayout ile sıkıştırılır.
+ */
+export async function applyShelfLayoutMove(
+  itemId: string,
+  targetBookcaseId: string,
+  targetShelfIndex: number,
+  targetLayout: readonly ShelfLayoutUpdate[],
+  sourceLayout?: readonly ShelfLayoutUpdate[],
+): Promise<ShelfItem | null> {
+  return db.transaction('rw', db.bookcases, db.items, async () => {
+    const item = await db.items.get(itemId);
+    if (!item) return null;
+
+    const targetBookcase = await db.bookcases.get(targetBookcaseId);
+    if (!targetBookcase) throw new Error('Hedef kitaplık bulunamadı.');
+    assertShelfIndex(targetShelfIndex, targetBookcase.shelfCount);
+
+    const sourceBookcaseId = item.bookcaseId;
+    const sourceShelfIndex = item.shelfIndex;
+    const sourceItems = await getShelfItems(sourceBookcaseId, sourceShelfIndex);
+    const sourceById = new Map(sourceItems.map((entry) => [entry.id, entry]));
+    const updates = new Map<string, ShelfItem>();
+
+    if (sourceLayout) {
+      for (const entry of sourceLayout) {
+        if (entry.id === itemId) continue;
+        const existing = sourceById.get(entry.id);
+        if (!existing) continue;
+        updates.set(entry.id, {
+          ...existing,
+          order: storedOrder(entry.order),
+          gapBefore: storedGapBefore(entry.gapBefore),
+        } as ShelfItem);
+      }
+    }
+
+    for (const entry of targetLayout) {
+      const existing =
+        entry.id === itemId
+          ? item
+          : updates.get(entry.id) ?? (await db.items.get(entry.id));
+      if (!existing) continue;
+      updates.set(entry.id, {
+        ...existing,
+        bookcaseId: targetBookcaseId,
+        shelfIndex: targetShelfIndex,
+        order: storedOrder(entry.order),
+        gapBefore: storedGapBefore(entry.gapBefore),
+      } as ShelfItem);
+    }
+
+    if (updates.size > 0) await db.items.bulkPut([...updates.values()]);
+    return updates.get(itemId) ?? null;
+  });
+}
+
+/**
  * Öğeyi başka bir rafa taşır. Aynı raf içinde targetIndex sıralamayı belirler.
- * Kaynak ve hedef rafların sıra değerleri ardışık kalır.
+ * Kaynak ve hedef rafların sırası ile boşlukları korunur.
  */
 export async function moveItemToShelf(
   itemId: string,
@@ -284,21 +370,24 @@ export async function moveItemToShelf(
 
     if (sameShelf) {
       const shelfItems = await getShelfItems(targetBookcaseId, targetShelfIndex);
-      const withoutItem = shelfItems.filter((entry) => entry.id !== itemId);
+      const withoutItem = compactSourceShelfAfterRemoval(shelfItems, itemId);
       const insertAt =
         requestedIndex === undefined
           ? withoutItem.length
           : Math.min(requestedIndex, withoutItem.length);
-      withoutItem.splice(insertAt, 0, item);
-      const ordered = withoutItem.map((entry, index) => ({ ...entry, order: index }));
+      const moved: ShelfItem = { ...item, order: insertAt, gapBefore: 0 } as ShelfItem;
+      withoutItem.splice(insertAt, 0, moved);
+      const ordered = withoutItem.map((entry, index) => ({
+        ...entry,
+        order: index,
+        gapBefore: storedGapBefore(entry.gapBefore),
+      })) as ShelfItem[];
       await db.items.bulkPut(ordered);
       return ordered[insertAt] ?? null;
     }
 
     const sourceItems = await getShelfItems(item.bookcaseId, item.shelfIndex);
-    const sourceRemaining = sourceItems
-      .filter((entry) => entry.id !== itemId)
-      .map((entry, index) => ({ ...entry, order: index }));
+    const sourceRemaining = compactSourceShelfAfterRemoval(sourceItems, itemId);
 
     const targetItems = (await getShelfItems(targetBookcaseId, targetShelfIndex)).filter(
       (entry) => entry.id !== itemId,
@@ -312,9 +401,14 @@ export async function moveItemToShelf(
       bookcaseId: targetBookcaseId,
       shelfIndex: targetShelfIndex,
       order: insertAt,
-    };
+      gapBefore: 0,
+    } as ShelfItem;
     targetItems.splice(insertAt, 0, moved);
-    const orderedTarget = targetItems.map((entry, index) => ({ ...entry, order: index }));
+    const orderedTarget = targetItems.map((entry, index) => ({
+      ...entry,
+      order: index,
+      gapBefore: storedGapBefore(entry.gapBefore),
+    })) as ShelfItem[];
 
     await db.items.bulkPut([...sourceRemaining, ...orderedTarget]);
     return orderedTarget[insertAt] ?? null;
@@ -376,15 +470,23 @@ export async function clearDemoBooks(): Promise<number> {
     if (coverIds.length > 0) await db.covers.bulkDelete(coverIds);
     await db.items.bulkDelete(demoBooks.map((book) => book.id));
 
-    const affectedShelves = new Map<string, { bookcaseId: string; shelfIndex: number }>();
+    const affectedShelves = new Map<string, { bookcaseId: string; shelfIndex: number; ids: Set<string> }>();
     for (const book of demoBooks) {
-      affectedShelves.set(`${book.bookcaseId}:${book.shelfIndex}`, {
+      const key = `${book.bookcaseId}:${book.shelfIndex}`;
+      const entry = affectedShelves.get(key) ?? {
         bookcaseId: book.bookcaseId,
         shelfIndex: book.shelfIndex,
-      });
+        ids: new Set<string>(),
+      };
+      entry.ids.add(book.id);
+      affectedShelves.set(key, entry);
     }
     for (const shelf of affectedShelves.values()) {
-      await compactShelfOrder(shelf.bookcaseId, shelf.shelfIndex);
+      let remaining = await getShelfItems(shelf.bookcaseId, shelf.shelfIndex);
+      for (const removedId of shelf.ids) {
+        remaining = compactSourceShelfAfterRemoval(remaining, removedId);
+      }
+      if (remaining.length > 0) await db.items.bulkPut(remaining);
     }
     return demoBooks.length;
   });

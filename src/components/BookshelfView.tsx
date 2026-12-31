@@ -5,10 +5,12 @@ import {
   DndContext,
   DragOverlay,
   PointerSensor,
+  pointerWithin,
   TouchSensor,
   useDroppable,
   useSensor,
   useSensors,
+  type CollisionDetection,
   type DragEndEvent,
   type DragStartEvent,
 } from '@dnd-kit/core';
@@ -16,8 +18,13 @@ import { horizontalListSortingStrategy, SortableContext, useSortable } from '@dn
 import { CSS } from '@dnd-kit/utilities';
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import type { Bookcase, BookItem, DecorItem, ShelfItem } from '../types/library';
-import { moveItemToShelf } from '../db/database';
+import { applyShelfLayoutMove } from '../db/database';
 import { splitBookcaseName } from '../utils/bookUi';
+import {
+  compactSourceShelfAfterRemoval,
+  computeShelfDropPlacement,
+  getShelfItemWidth,
+} from '../utils/shelfLayout';
 import { BookSpine3D } from './BookSpine3D';
 import { DecorItemView, FairyLights } from './DecorSvg';
 
@@ -43,6 +50,17 @@ class MousePointerSensor extends PointerSensor {
 const TOUCH_SENSOR_OPTIONS = { activationConstraint: { delay: 250, tolerance: 6 } };
 const POINTER_SENSOR_OPTIONS = { activationConstraint: { distance: 6 } };
 const DRAG_SUPPRESS_MS = 320;
+
+const shelfCollisionDetection: CollisionDetection = (args) => {
+  const pointerCollisions = pointerWithin(args);
+  if (pointerCollisions.length > 0) {
+    const itemCollision = pointerCollisions.find(
+      (collision) => !String(collision.id).startsWith('shelf-'),
+    );
+    return [itemCollision ?? pointerCollisions[0]!];
+  }
+  return closestCorners(args);
+};
 
 interface BookshelfViewProps {
   bookcase: Bookcase;
@@ -79,10 +97,11 @@ function SortableBook({ book, isActive, isDimmed, isHighlighted, onSelect }: Sor
     transform: CSS.Translate.toString(transform),
     transition,
     opacity: isDragging ? 0.22 : 1,
+    marginLeft: book.gapBefore ? `${book.gapBefore}px` : undefined,
   };
 
   return (
-    <div ref={setNodeRef} style={style} className="relative shrink-0">
+    <div ref={setNodeRef} style={style} className="relative shrink-0" data-item-id={book.id}>
       <BookSpine3D
         book={book}
         isActive={isActive}
@@ -116,6 +135,7 @@ function SortableDecor({ item, evening, rainPlaying, onToggleRain, onToggleLit }
     transform: CSS.Translate.toString(transform),
     transition,
     opacity: isDragging ? 0.22 : 1,
+    marginLeft: item.gapBefore ? `${item.gapBefore}px` : undefined,
   };
 
   const hangsFromTop = item.decorType === 'lantern-hanging';
@@ -126,6 +146,7 @@ function SortableDecor({ item, evening, rainPlaying, onToggleRain, onToggleLit }
       style={style}
       className={`relative shrink-0 ${hangsFromTop ? '-mt-7 self-start' : ''}`}
       {...(listeners as HTMLAttributes<HTMLDivElement>)}
+      data-item-id={item.id}
       data-sortable-decor={item.id}
     >
       <DecorItemView
@@ -150,6 +171,7 @@ interface ShelfRowProps {
   onSelectBook: (book: BookItem) => void;
   onToggleRain: () => void;
   onToggleLit: (item: DecorItem) => void;
+  registerScrollRef: (node: HTMLDivElement | null) => void;
 }
 
 function ShelfRow({
@@ -162,6 +184,7 @@ function ShelfRow({
   onSelectBook,
   onToggleRain,
   onToggleLit,
+  registerScrollRef,
 }: ShelfRowProps) {
   const { setNodeRef, isOver } = useDroppable({
     id: `shelf-${shelfIndex}`,
@@ -180,7 +203,11 @@ function ShelfRow({
         }`}
       >
         {showFairyLights ? <FairyLights evening={evening} /> : null}
-        <div className="shelf-row-scroll shelf-side-shadow perspective-shelf relative z-[2] flex h-full items-end gap-[3px] overflow-x-auto overflow-y-hidden px-2.5 pb-0 pr-7 pt-7">
+        <div
+          ref={registerScrollRef}
+          data-shelf-scroll={shelfIndex}
+          className="shelf-row-scroll shelf-side-shadow perspective-shelf relative z-[2] flex h-full items-end gap-[3px] overflow-x-auto overflow-y-hidden px-2.5 pb-0 pt-7"
+        >
           <SortableContext items={ids} strategy={horizontalListSortingStrategy}>
             {items.map((item) =>
               item.kind === 'book' ? (
@@ -236,6 +263,7 @@ export function BookshelfView({
   const [newBookcaseName, setNewBookcaseName] = useState('');
   const [addBusy, setAddBusy] = useState(false);
   const suppressClickUntil = useRef(0);
+  const shelfScrollRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   const sensors = useSensors(
     useSensor(TouchSensor, TOUCH_SENSOR_OPTIONS),
@@ -276,41 +304,90 @@ export function BookshelfView({
     const { active, over } = event;
     setActiveDragId(null);
     suppressClickUntil.current = Date.now() + DRAG_SUPPRESS_MS;
-    if (!over) return;
 
     const activeId = String(active.id);
-    const overId = String(over.id);
-    if (overId === activeId) return;
-
     const activeItem = itemsById.get(activeId);
     if (!activeItem) return;
 
-    let targetShelf: number;
-    let insertIndex: number | undefined;
+    const translated = active.rect.current.translated ?? active.rect.current.initial;
+    const translatedCenterY = translated.top + translated.height / 2;
+    const overId = over ? String(over.id) : null;
+    const scrollEls = shelfScrollRefs.current;
 
-    if (overId.startsWith('shelf-')) {
-      const parsed = Number(overId.slice('shelf-'.length));
-      if (!Number.isInteger(parsed)) return;
-      targetShelf = parsed;
-      insertIndex = undefined;
-    } else {
-      const overItem = itemsById.get(overId);
-      if (!overItem) return;
-      targetShelf = overItem.shelfIndex;
-      const withoutActive = (shelfMap.get(targetShelf) ?? []).filter((item) => item.id !== activeId);
-      const overIndex = withoutActive.findIndex((item) => item.id === overId);
-      if (overIndex < 0) return;
-
-      const translated = active.rect.current.translated;
-      const overRect = over.rect;
-      const activeCenter = translated ? translated.left + translated.width / 2 : null;
-      const overCenter = overRect.left + overRect.width / 2;
-      const insertAfter = activeCenter !== null ? activeCenter > overCenter : false;
-      insertIndex = overIndex + (insertAfter ? 1 : 0);
+    let targetShelf: number | null = null;
+    for (let shelfIndex = 0; shelfIndex < bookcase.shelfCount; shelfIndex += 1) {
+      const scrollEl = scrollEls[shelfIndex];
+      if (!scrollEl) continue;
+      const row = scrollEl.closest<HTMLElement>('[data-shelf-row]') ?? scrollEl;
+      const rowRect = row.getBoundingClientRect();
+      if (translatedCenterY >= rowRect.top && translatedCenterY <= rowRect.bottom) {
+        targetShelf = shelfIndex;
+        break;
+      }
     }
 
-    if (targetShelf < 0 || targetShelf >= bookcase.shelfCount) return;
-    void moveItemToShelf(activeId, bookcase.id, targetShelf, insertIndex);
+    if (targetShelf === null && overId) {
+      if (overId.startsWith('shelf-')) {
+        const parsed = Number(overId.slice('shelf-'.length));
+        if (Number.isInteger(parsed)) targetShelf = parsed;
+      } else {
+        const overItem = itemsById.get(overId);
+        if (overItem) targetShelf = overItem.shelfIndex;
+      }
+    }
+    if (targetShelf === null || targetShelf < 0 || targetShelf >= bookcase.shelfCount) return;
+
+    const targetEl = scrollEls[targetShelf];
+    if (!targetEl) return;
+
+    const computed = window.getComputedStyle(targetEl);
+    const paddingLeft = Number.parseFloat(computed.paddingLeft) || 0;
+    const paddingRight = Number.parseFloat(computed.paddingRight) || 0;
+    const shelfInnerWidth = Math.max(0, targetEl.clientWidth - paddingLeft - paddingRight);
+    const shelfRect = targetEl.getBoundingClientRect();
+    const dropLeft = translated.left - shelfRect.left - paddingLeft + targetEl.scrollLeft;
+
+    const activeWidth =
+      translated.width > 0 ? translated.width : getShelfItemWidth(activeItem);
+    const itemWidths: Record<string, number> = { [activeId]: activeWidth };
+    const targetShelfItems = shelfMap.get(targetShelf) ?? [];
+
+    for (const item of targetShelfItems) {
+      if (item.id === activeId) continue;
+      const escapedId =
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(item.id)
+          : item.id;
+      const element = targetEl.querySelector<HTMLElement>(`[data-item-id="${escapedId}"]`);
+      if (!element) continue;
+      const width = element.getBoundingClientRect().width;
+      if (width > 0) itemWidths[item.id] = width;
+    }
+
+    const sameShelf = targetShelf === activeItem.shelfIndex;
+    const sourceShelfItems = shelfMap.get(activeItem.shelfIndex) ?? [];
+    const sourceLayout = sameShelf
+      ? undefined
+      : compactSourceShelfAfterRemoval(sourceShelfItems, activeId);
+    const targetItems = sameShelf
+      ? compactSourceShelfAfterRemoval(targetShelfItems, activeId)
+      : targetShelfItems.filter((item) => item.id !== activeId);
+
+    const targetLayout = computeShelfDropPlacement({
+      targetItems,
+      activeItem,
+      dropLeft,
+      shelfInnerWidth,
+      itemWidths,
+    });
+
+    void applyShelfLayoutMove(
+      activeId,
+      bookcase.id,
+      targetShelf,
+      targetLayout,
+      sourceLayout,
+    ).catch(() => undefined);
   };
 
   const guardClick = () => Date.now() < suppressClickUntil.current;
@@ -354,7 +431,7 @@ export function BookshelfView({
   return (
     <DndContext
       sensors={sensors}
-      collisionDetection={closestCorners}
+      collisionDetection={shelfCollisionDetection}
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
       onDragCancel={handleDragCancel}
@@ -381,6 +458,9 @@ export function BookshelfView({
                     onSelectBook={handleSelectBook}
                     onToggleRain={handleToggleRain}
                     onToggleLit={handleToggleLit}
+                    registerScrollRef={(node) => {
+                      shelfScrollRefs.current[shelfIndex] = node;
+                    }}
                   />
                 ))}
               </div>

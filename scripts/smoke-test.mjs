@@ -153,24 +153,8 @@ class CdpClient {
     if (!ok) throw new Error(`Girdi bulunamadı: ${selector}`);
   }
 
-  /** Fare ile gerçek sürükleme: pointerdown, aralıklı taşıma ve bırakma. */
-  async mouseDrag(fromSelector, toSelector, offset = { x: 0, y: 0 }) {
-    const coords = await this.eval(`(() => {
-      const from = document.querySelector(${JSON.stringify(fromSelector)});
-      const to = document.querySelector(${JSON.stringify(toSelector)});
-      if (!from || !to) return null;
-      from.scrollIntoView({ block: 'center', inline: 'center' });
-      to.scrollIntoView({ block: 'center', inline: 'center' });
-      const a = from.getBoundingClientRect();
-      const b = to.getBoundingClientRect();
-      return {
-        x1: a.left + a.width / 2,
-        y1: a.top + a.height * 0.55,
-        x2: b.left + b.width / 2 + ${offset.x},
-        y2: b.top + b.height / 2 + ${offset.y},
-      };
-    })()`);
-    if (!coords) throw new Error(`Sürükleme öğeleri bulunamadı: ${fromSelector} -> ${toSelector}`);
+  /** Hesaplanmış ekran koordinatlarına fare ile gerçek sürükleme yapar. */
+  async mouseDragCoords(coords) {
     await sleep(120);
     await this.send('Input.dispatchMouseEvent', {
       type: 'mouseMoved',
@@ -211,6 +195,27 @@ class CdpClient {
       clickCount: 1,
     });
     await sleep(450);
+  }
+
+  /** Fare ile gerçek sürükleme: pointerdown, aralıklı taşıma ve bırakma. */
+  async mouseDrag(fromSelector, toSelector, offset = { x: 0, y: 0 }) {
+    const coords = await this.eval(`(() => {
+      const from = document.querySelector(${JSON.stringify(fromSelector)});
+      const to = document.querySelector(${JSON.stringify(toSelector)});
+      if (!from || !to) return null;
+      from.scrollIntoView({ block: 'center', inline: 'center' });
+      to.scrollIntoView({ block: 'center', inline: 'center' });
+      const a = from.getBoundingClientRect();
+      const b = to.getBoundingClientRect();
+      return {
+        x1: a.left + a.width / 2,
+        y1: a.top + a.height * 0.55,
+        x2: b.left + b.width / 2 + ${offset.x},
+        y2: b.top + b.height / 2 + ${offset.y},
+      };
+    })()`);
+    if (!coords) throw new Error(`Sürükleme öğeleri bulunamadı: ${fromSelector} -> ${toSelector}`);
+    await this.mouseDragCoords(coords);
   }
 
   close() {
@@ -353,6 +358,91 @@ async function main() {
     // Akşam moduna geri dön (görsel testler için)
     await client.click('button[aria-label="Akşam ışığını aç"]');
     await client.waitFor(`document.documentElement.dataset.theme === 'evening'`, 'akşam modu 2');
+
+    // 2b. Sağ boşluğa sürükleme: öğe sağa park eder ve sayfa yenilenince yerinde kalır
+    const rightDragCoords = await client.eval(`(() => {
+      const shelf = document.querySelector('[data-shelf-scroll="0"]');
+      const item = document.querySelector('[data-item-id="decor-bc1-s0-candle"]');
+      if (!shelf || !item) return null;
+      shelf.scrollLeft = 0;
+      const style = getComputedStyle(shelf);
+      const paddingLeft = Number.parseFloat(style.paddingLeft) || 0;
+      const paddingRight = Number.parseFloat(style.paddingRight) || 0;
+      const innerWidth = shelf.clientWidth - paddingLeft - paddingRight;
+      const shelfRect = shelf.getBoundingClientRect();
+      const itemRect = item.getBoundingClientRect();
+      const y = itemRect.top + itemRect.height * 0.55;
+      return {
+        x1: itemRect.left + itemRect.width / 2,
+        y1: y,
+        x2: shelfRect.left + paddingLeft + innerWidth - itemRect.width / 2,
+        y2: y,
+      };
+    })()`);
+    if (!rightDragCoords) throw new Error('Sağ sürükleme koordinatları hesaplanamadı.');
+    await client.mouseDragCoords(rightDragCoords);
+    await client.waitFor(
+      `(() => {
+        const shelf = document.querySelector('[data-shelf-scroll="0"]');
+        if (!shelf) return false;
+        const items = [...shelf.querySelectorAll('[data-item-id]')];
+        const last = items[items.length - 1];
+        if (!last || last.getAttribute('data-item-id') !== 'decor-bc1-s0-candle') return false;
+        return (Number.parseFloat(last.style.marginLeft) || 0) > 0;
+      })()`,
+      'mum sağ kenara park edildi',
+      5000,
+    );
+    const rightSnapshotExpr = `(() => {
+      const shelf = document.querySelector('[data-shelf-scroll="0"]');
+      if (!shelf) return null;
+      const style = getComputedStyle(shelf);
+      const paddingLeft = Number.parseFloat(style.paddingLeft) || 0;
+      const paddingRight = Number.parseFloat(style.paddingRight) || 0;
+      const innerWidth = shelf.clientWidth - paddingLeft - paddingRight;
+      const shelfRect = shelf.getBoundingClientRect();
+      const contentRight = shelfRect.left + paddingLeft + innerWidth - shelf.scrollLeft;
+      const items = [...shelf.querySelectorAll('[data-item-id]')];
+      const last = items[items.length - 1];
+      if (!last) return null;
+      const itemRect = last.getBoundingClientRect();
+      const gap = Number.parseFloat(last.style.marginLeft) || 0;
+      return {
+        order: items.map((el) => el.getAttribute('data-item-id')),
+        id: last.getAttribute('data-item-id'),
+        gap: Math.round(gap * 10) / 10,
+        rightDistance: Math.round((contentRight - itemRect.right) * 10) / 10,
+        left: Math.round(itemRect.left * 10) / 10,
+        contentRight: Math.round(contentRight * 10) / 10,
+        dropX: ${rightDragCoords.x2},
+      };
+    })()`;
+    const rightBeforeReload = await client.eval(rightSnapshotExpr);
+    check(
+      'Sürükle-bırak: mum sağ boşluğa park edilir (gapBefore > 0, sağ duvara yaslı)',
+      rightBeforeReload?.id === 'decor-bc1-s0-candle' &&
+        rightBeforeReload.gap > 0 &&
+        Math.abs(rightBeforeReload.rightDistance) <= 2.5,
+      JSON.stringify(rightBeforeReload),
+    );
+    await client.send('Page.reload', { ignoreCache: true });
+    await client.waitFor(
+      `document.readyState === 'complete' &&
+        document.querySelectorAll('[data-book-id]').length === 12 &&
+        Boolean(document.querySelector('[data-item-id="decor-bc1-s0-candle"]'))`,
+      'sağ park sonrası sayfa yenileme',
+      12000,
+    );
+    await sleep(350);
+    const rightAfterReload = await client.eval(rightSnapshotExpr);
+    check(
+      'Sayfa yenilenince sağa park eden öğe yerinde kalır',
+      rightAfterReload?.id === 'decor-bc1-s0-candle' &&
+        rightAfterReload.gap > 0 &&
+        Math.abs(rightAfterReload.rightDistance) <= 2.5 &&
+        Math.abs(rightAfterReload.gap - (rightBeforeReload?.gap ?? -1)) <= 1,
+      JSON.stringify({ before: rightBeforeReload, after: rightAfterReload }),
+    );
 
     // 3. Kitap kartı (pull-out)
     await client.click('[data-book-id="book-tutunamayanlar"]');
@@ -722,24 +812,26 @@ async function main() {
     })()`);
     check('Kitap ekle: üç sekme görünür', addTabs.join('|') === 'Ara|Barkod|Elle Ekle', addTabs.join(', '));
 
-    // Open Library araması (ağ varsa)
+    // Open Library araması (ağ varsa): mevcut kitap rozeti + yeni kitap önizlemesi
     if (online) {
       await client.setInput('[role="dialog"] input[type="search"]', 'Tutunamayanlar');
       await client.waitFor(
         `(() => {
           const dialog = [...document.querySelectorAll('[role="dialog"]')].find((d) => d.textContent.includes('Kitaba ekle'));
-          return Boolean(dialog?.querySelector('ul[aria-label="Arama sonuçları"] button'));
+          return Boolean(
+            dialog?.querySelector('ul[aria-label="Arama sonuçları"] button') &&
+            dialog.querySelector('[data-duplicate-badge="search"]'),
+          );
         })()`,
-        'Open Library arama sonuçları',
+        'Open Library mevcut kitap rozeti',
         15000,
       );
-      const searchInfo = await client.eval(`(() => {
+      const duplicateSearch = await client.eval(`(() => {
         const dialog = [...document.querySelectorAll('[role="dialog"]')].find((d) => d.textContent.includes('Kitaba ekle'));
-        const first = dialog.querySelector('ul[aria-label="Arama sonuçları"] button');
+        const badge = dialog.querySelector('[data-duplicate-badge="search"]');
         return {
+          badge: badge?.textContent?.trim() ?? '',
           count: dialog.querySelectorAll('ul[aria-label="Arama sonuçları"] li').length,
-          text: first.textContent,
-          hasThumb: Boolean(first.querySelector('img')),
         };
       })()`);
       await client.eval(`(() => {
@@ -747,27 +839,76 @@ async function main() {
         dialog.querySelector('ul[aria-label="Arama sonuçları"] button').click();
       })()`);
       await client.waitFor(
+        `Boolean(document.querySelector('[role="dialog"][aria-label*="Tutunamayanlar kitap kartı"]')) &&
+          ![...document.querySelectorAll('[role="dialog"]')].some((d) => d.textContent.includes('Kitaba ekle'))`,
+        'mevcut kitaba git',
+        6000,
+      );
+      const openedExisting = await client.eval(`(() => ({
+        addClosed: ![...document.querySelectorAll('[role="dialog"]')].some((d) => d.textContent.includes('Kitaba ekle')),
+        pullout: Boolean(document.querySelector('[role="dialog"][aria-label*="Tutunamayanlar kitap kartı"]')),
+      }))()`);
+      check(
+        'Open Library aramasında mevcut kitap rozetlenir ve tıklayınca mevcut kitap açılır',
+        duplicateSearch.badge.includes('Kitaplığında var') &&
+          duplicateSearch.badge.includes('1. Kitaplık · 2. raf') &&
+          openedExisting.addClosed &&
+          openedExisting.pullout,
+        JSON.stringify({ ...duplicateSearch, ...openedExisting }),
+      );
+      await client.eval(`(() => {
+        document.querySelector('[role="dialog"][aria-label*="Tutunamayanlar kitap kartı"] button[aria-label="Kitap kartını kapat"]').click();
+      })()`);
+      await client.waitFor(
+        `!document.querySelector('[role="dialog"][aria-label*="kitap kartı"]')`,
+        'mevcut kitap kartı kapanışı',
+      );
+      await client.click('button[aria-label="Kitap ekle"]');
+      await client.waitFor(
+        `[...document.querySelectorAll('[role="dialog"]')].some((d) => d.textContent.includes('Kitaba ekle'))`,
+        'kitap ekle yeniden açıldı',
+      );
+      await client.setInput('[role="dialog"] input[type="search"]', 'The Hobbit');
+      await client.waitFor(
+        `(() => {
+          const dialog = [...document.querySelectorAll('[role="dialog"]')].find((d) => d.textContent.includes('Kitaba ekle'));
+          return Boolean(dialog?.querySelector('ul[aria-label="Arama sonuçları"] button'));
+        })()`,
+        'Open Library yeni kitap sonuçları',
+        15000,
+      );
+      await client.eval(`(() => {
+        const dialog = [...document.querySelectorAll('[role="dialog"]')].find((d) => d.textContent.includes('Kitaba ekle'));
+        const first = [...dialog.querySelectorAll('ul[aria-label="Arama sonuçları"] li')].find(
+          (li) => !li.querySelector('[data-duplicate-badge="search"]'),
+        );
+        (first?.querySelector('button') ?? dialog.querySelector('ul[aria-label="Arama sonuçları"] button')).click();
+      })()`);
+      await client.waitFor(
         `(() => {
           const dialog = [...document.querySelectorAll('[role="dialog"]')].find((d) => d.textContent.includes('Kitaba ekle'));
           if (!dialog || !dialog.textContent.includes('Aramaya dön')) return false;
           const title = dialog.querySelector('input[type="text"]');
-          return Boolean(title && title.value.toLocaleLowerCase('tr-TR').includes('tutunamayan'));
+          return Boolean(title && title.value.toLocaleLowerCase('tr-TR').includes('hobbit'));
         })()`,
         'arama önizlemesi',
         25000,
       );
       const pickedInfo = await client.eval(`(() => {
         const dialog = [...document.querySelectorAll('[role="dialog"]')].find((d) => d.textContent.includes('Kitaba ekle'));
+        const addButton = [...dialog.querySelectorAll('button')].find((b) => b.textContent.includes('Rafa ekle'));
         return {
           hasAdd: dialog.textContent.includes('Rafa ekle'),
+          addEnabled: Boolean(addButton && !addButton.disabled),
+          hasDuplicateWarning: Boolean(dialog.querySelector('[data-duplicate-warning="add"]')),
           summaryLength: (dialog.querySelector('textarea')?.value ?? '').length,
           hasCover: Boolean(dialog.querySelector('img[alt="Seçilen kapak önizlemesi"]')),
         };
       })()`);
       check(
-        'Open Library araması sonuç verir ve seçilen kitap önizlenir',
-        searchInfo.count > 0 && searchInfo.text.includes('Tutunamayanlar') && pickedInfo.hasAdd && pickedInfo.hasCover,
-        JSON.stringify({ count: searchInfo.count, hasThumb: searchInfo.hasThumb, ...pickedInfo }),
+        'Open Library araması yeni kitabı önizler ve rafa ekilebilir tutar',
+        pickedInfo.hasAdd && pickedInfo.addEnabled && !pickedInfo.hasDuplicateWarning && pickedInfo.hasCover,
+        JSON.stringify({ count: duplicateSearch.count, ...pickedInfo }),
       );
       await client.clickByText('[role="dialog"]', 'Aramaya dön');
       await sleep(350);
@@ -818,6 +959,66 @@ async function main() {
       overflow: document.documentElement.scrollWidth - window.innerWidth,
     }))()`);
     check('Elle eklenen kitap rafa düşer ve sayfa kapanır', manualFilled && added.books === 13 && added.hasNew && added.sheetClosed && added.overflow <= 1, JSON.stringify(added));
+
+    // 10b. Elle ekle: mevcut kitabı tekrar ekleme engeli
+    await client.click('button[aria-label="Kitap ekle"]');
+    await client.waitFor(`[...document.querySelectorAll('[role="dialog"]')].some((d) => d.textContent.includes('Kitaba ekle'))`, 'kitap ekle tekrar açıldı');
+    await client.clickByText('[role="dialog"]', 'Elle Ekle');
+    await sleep(250);
+    await client.eval(`(() => {
+      const dialog = [...document.querySelectorAll('[role="dialog"]')].find((d) => d.textContent.includes('Kitaba ekle'));
+      const inputs = [...dialog.querySelectorAll('input[type="text"]')];
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      const fill = (el, value) => { setter.call(el, value); el.dispatchEvent(new Event('input', { bubbles: true })); };
+      fill(inputs[0], 'Nutuk');
+      fill(inputs[1], 'Mustafa Kemal Atatürk');
+    })()`);
+    await client.waitFor(
+      `Boolean([...document.querySelectorAll('[role="dialog"]')].find((d) => d.textContent.includes('Kitaba ekle'))?.querySelector('[data-duplicate-warning="add"]'))`,
+      'elle ekle mükerrer uyarısı',
+      4000,
+    );
+    await sleep(200);
+    const duplicateManual = await client.eval(`(() => {
+      const dialog = [...document.querySelectorAll('[role="dialog"]')].find((d) => d.textContent.includes('Kitaba ekle'));
+      const warning = dialog?.querySelector('[data-duplicate-warning="add"]');
+      const addButton = [...(dialog?.querySelectorAll('button') ?? [])].find((b) => b.textContent.includes('Rafa ekle'));
+      const goButton = [...(warning?.querySelectorAll('button') ?? [])].find((b) => b.textContent.includes('Mevcut kitaba git'));
+      return {
+        warning: warning?.textContent?.trim() ?? '',
+        hasGo: Boolean(goButton),
+        addDisabled: Boolean(addButton?.disabled),
+        books: document.querySelectorAll('[data-book-id]').length,
+        sheetOpen: Boolean(dialog),
+      };
+    })()`);
+    await client.eval(`(() => {
+      const dialog = [...document.querySelectorAll('[role="dialog"]')].find((d) => d.textContent.includes('Kitaba ekle'));
+      const addButton = [...(dialog?.querySelectorAll('button') ?? [])].find((b) => b.textContent.includes('Rafa ekle'));
+      addButton?.click();
+    })()`);
+    await sleep(300);
+    const afterDuplicateAttempt = await client.eval(`(() => ({
+      books: document.querySelectorAll('[data-book-id]').length,
+      sheetOpen: [...document.querySelectorAll('[role="dialog"]')].some((d) => d.textContent.includes('Kitaba ekle')),
+    }))()`);
+    check(
+      'Elle ekle: mevcut kitap uyarılır, ekleme kapanır ve toplam kitap sayısı değişmez',
+      duplicateManual.warning.includes('Bu kitap zaten 1. Kitaplık ·') &&
+        duplicateManual.warning.includes('raf konumunda var.') &&
+        duplicateManual.hasGo &&
+        duplicateManual.addDisabled &&
+        duplicateManual.books === 13 &&
+        duplicateManual.sheetOpen &&
+        afterDuplicateAttempt.books === 13 &&
+        afterDuplicateAttempt.sheetOpen,
+      JSON.stringify({ ...duplicateManual, after: afterDuplicateAttempt }),
+    );
+    await client.eval(`(() => {
+      const dialog = [...document.querySelectorAll('[role="dialog"]')].find((d) => d.textContent.includes('Kitaba ekle'));
+      dialog.querySelector('button[aria-label="Kapat"]').click();
+    })()`);
+    await client.waitFor(`!document.querySelectorAll('[role="dialog"]').length`, 'mükerrer uyarı sonrası kapanış', 3000);
 
     // 11. Masaüstü görünüm
     await client.send('Emulation.setDeviceMetricsOverride', {

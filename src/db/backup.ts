@@ -33,11 +33,26 @@ export interface BuildBackupPayloadInput {
   exportedAt?: string;
 }
 
+export const MAX_SHELF_GAP = 1200;
+
+function normalizeGapBefore(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  const rounded = Math.round(Math.min(MAX_SHELF_GAP, Math.max(0, value)));
+  return rounded > 0 ? rounded : undefined;
+}
+
 function cloneItem(item: ShelfItem): ShelfItem {
+  const gapBefore = normalizeGapBefore(item.gapBefore);
   if (item.kind === 'book') {
-    return { ...item, quotes: [...item.quotes] };
+    const clone: BookItem = { ...item, quotes: [...item.quotes] };
+    if (gapBefore === undefined) delete clone.gapBefore;
+    else clone.gapBefore = gapBefore;
+    return clone;
   }
-  return { ...item };
+  const clone: DecorItem = { ...item };
+  if (gapBefore === undefined) delete clone.gapBefore;
+  else clone.gapBefore = gapBefore;
+  return clone;
 }
 
 /**
@@ -188,6 +203,8 @@ function parseBookItem(value: Record<string, unknown>): BookItem {
   const finishedAt = readOptionalString(value.finishedAt, 'Bitirme tarihi');
   const coverBlobId = readOptionalString(value.coverBlobId, 'Kapak kimliği');
   const coverUrl = readOptionalString(value.coverUrl, 'Kapak adresi');
+  const gapBefore = normalizeGapBefore(value.gapBefore);
+  if (gapBefore !== undefined) item.gapBefore = gapBefore;
   if (isbn !== undefined) item.isbn = isbn;
   if (publishedYear !== undefined) item.publishedYear = publishedYear;
   if (finishedAt !== undefined) item.finishedAt = finishedAt;
@@ -207,6 +224,8 @@ function parseDecorItem(value: Record<string, unknown>): DecorItem {
     order: readInteger(value.order, 'Dekor sırası', 0, 100_000),
     decorType: readEnum(value.decorType, DECOR_TYPES, 'Dekor türü'),
   };
+  const gapBefore = normalizeGapBefore(value.gapBefore);
+  if (gapBefore !== undefined) item.gapBefore = gapBefore;
   if (typeof value.lit === 'boolean') item.lit = value.lit;
   return item;
 }
