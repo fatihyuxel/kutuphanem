@@ -4,10 +4,13 @@ Kişisel, çevrimdışı çalışan etkileşimli kitaplığın. Okuduğun kitapl
 
 **Canlı uygulama:** [fatihyuxel.github.io/kutuphanem](https://fatihyuxel.github.io/kutuphanem/)
 
-<p align="center">
-  <img src="docs/screenshot-evening.png" alt="Kütüphanem akşam görünümü: ışıklı raflar, mum, kitaplar ve süsler" width="300" />
-  <img src="docs/screenshot-pullout.png" alt="Kütüphanem kitap kartı: İnce Memed 1 kapağı ve özeti" width="300" />
-</p>
+![Kütüphanem önizleme](public/og-preview.png)
+
+## Ekran görüntüleri
+
+| Akşam modu | Kitap kartı ve özet |
+| --- | --- |
+| <img src="docs/screenshot-evening.png" alt="Kütüphanem akşam görünümü: ışıklı raflar, mum, kitaplar ve süsler" width="280" /> | <img src="docs/screenshot-pullout.png" alt="Kütüphanem kitap kartı: İnce Memed 1 kapağı ve özeti" width="280" /> |
 
 ## Özellikler
 
