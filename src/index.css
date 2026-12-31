@@ -1,0 +1,754 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-display: "Lora", Georgia, "Times New Roman", serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  --color-frame: var(--c-frame);
+  --color-frame-deep: var(--c-frame-deep);
+  --color-frame-line: var(--c-frame-line);
+  --color-shelf: var(--c-shelf);
+  --color-shelf-deep: var(--c-shelf-deep);
+  --color-shelf-bevel: var(--c-shelf-bevel);
+  --color-shelf-edge: var(--c-shelf-edge);
+  --color-brass: var(--c-brass);
+  --color-brass-soft: var(--c-brass-soft);
+  --color-amber: var(--c-amber);
+  --color-amber-soft: var(--c-amber-soft);
+  --color-paper: var(--c-paper);
+  --color-paper-bright: var(--c-paper-bright);
+  --color-ink: var(--c-ink);
+  --color-ink-muted: var(--c-ink-muted);
+  --color-wine: var(--c-wine);
+}
+
+/*
+ * Akşam modunda kâğıt yüzeyler, kartlar ve sayfalar gündüz paletini korur.
+ * Böylece koyu gece çerçevesi üzerindeki açık kâğıt paneller okunaklı kalır.
+ */
+[data-theme="evening"] [role="dialog"],
+[data-theme="evening"] [class*="bg-paper"] {
+  --c-frame: #f4efe6;
+  --c-frame-deep: #e7ddcd;
+  --c-frame-line: #d4c5ae;
+  --c-paper: #f4efe6;
+  --c-paper-bright: #fbf7ef;
+  --c-ink: #241f1a;
+  --c-ink-muted: #6d6153;
+  --c-brass: #c69246;
+  --c-brass-soft: #e6be7c;
+  --c-amber: #ffb45e;
+  --c-amber-soft: rgba(255, 180, 94, 0.24);
+  --c-wine: #7a2e2e;
+  --c-scroll-thumb: #b5a48b;
+  --c-shadow: rgba(45, 33, 20, 0.22);
+}
+
+/* Kur düğmesi görünürken dar ekranlarda üst çubuk sıkışır. */
+@media (max-width: 519px) {
+  .header-tools[data-installable="true"] {
+    gap: 2px;
+  }
+
+  .header-tools[data-installable="true"] > button {
+    width: 30px;
+    height: 30px;
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .header-tools[data-installable="true"] > button.install-button {
+    width: auto;
+    padding-left: 7px;
+    padding-right: 7px;
+  }
+}
+
+@media (max-width: 419px) {
+  .header-tools[data-installable="true"] {
+    gap: 1px;
+  }
+
+  .header-tools[data-installable="true"] > button.install-button {
+    width: 30px;
+    padding-left: 0;
+    padding-right: 0;
+  }
+}
+
+/* Gündüz aydınlatması: sıcak parşömen çerçeve ve koyu ahşap kitaplık. */
+:root {
+  color-scheme: light;
+  --c-frame: #f4efe6;
+  --c-frame-deep: #e7ddcd;
+  --c-frame-line: #d4c5ae;
+  --c-shelf: #1a202b;
+  --c-shelf-deep: #0f141c;
+  --c-shelf-bevel: #2a313e;
+  --c-shelf-edge: #414c60;
+  --c-brass: #c69246;
+  --c-brass-soft: #e6be7c;
+  --c-amber: #ffb45e;
+  --c-amber-soft: rgba(255, 180, 94, 0.24);
+  --c-paper: #f4efe6;
+  --c-paper-bright: #fbf7ef;
+  --c-ink: #241f1a;
+  --c-ink-muted: #6d6153;
+  --c-wine: #7a2e2e;
+  --c-scroll-thumb: #b5a48b;
+  --c-shadow: rgba(45, 33, 20, 0.22);
+  --shelf-shadow-color: rgba(0, 0, 0, 0.62);
+  --shelf-inner-glow: rgba(255, 180, 94, 0.08);
+  --noise-texture: url("data:image/png;base64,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");
+}
+
+/* Akşam aydınlatması: derin gece mavisi çerçeve ve sıcak lamba ışığı. */
+[data-theme="evening"] {
+  color-scheme: dark;
+  --c-frame: #1b2029;
+  --c-frame-deep: #131821;
+  --c-frame-line: #303a4b;
+  --c-shelf: #0d121a;
+  --c-shelf-deep: #070a10;
+  --c-shelf-bevel: #1d2430;
+  --c-shelf-edge: #364154;
+  --c-brass: #d8a75c;
+  --c-brass-soft: #f0cc8a;
+  --c-amber: #ffc070;
+  --c-amber-soft: rgba(255, 192, 112, 0.26);
+  --c-paper: #efe7d8;
+  --c-paper-bright: #f7f1e5;
+  --c-ink: #f2ebdf;
+  --c-ink-muted: #b7ac9c;
+  --c-wine: #c9776e;
+  --c-scroll-thumb: #4a5568;
+  --c-shadow: rgba(0, 0, 0, 0.48);
+  --shelf-shadow-color: rgba(0, 0, 0, 0.78);
+  --shelf-inner-glow: rgba(255, 192, 112, 0.1);
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html {
+    min-width: 320px;
+    min-height: 100%;
+    background-color: var(--c-frame);
+    color: var(--c-ink);
+    font-family: var(--font-sans);
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--c-frame);
+    background-image:
+      radial-gradient(120% 75% at 50% -12%, var(--c-frame-deep) 0%, transparent 62%),
+      radial-gradient(85% 55% at 50% 112%, var(--c-amber-soft) 0%, transparent 68%);
+    background-attachment: fixed;
+    color: var(--c-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    overscroll-behavior-y: none;
+  }
+
+  #root {
+    min-height: 100dvh;
+    isolation: isolate;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+
+  button,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--c-brass);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background-color: var(--c-amber-soft);
+    color: var(--c-ink);
+  }
+}
+
+/* İnce, sıcak kaydırma çubuğu. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-scroll-thumb) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-color: var(--c-scroll-thumb);
+  background-clip: padding-box;
+}
+
+/* Dokunmatik yüzey yardımcıları. */
+.touch-pan-y {
+  touch-action: pan-y;
+}
+
+.touch-pan-x {
+  touch-action: pan-x;
+}
+
+.touch-none {
+  touch-action: none;
+}
+
+.touch-manipulation {
+  touch-action: manipulation;
+}
+
+.drag-none {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* Güvenli alan yardımcıları. viewport-fit=cover ile çentikli ekranları destekler. */
+.pt-safe {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.px-safe {
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+}
+
+/* Parşömen çerçeve, raf içi ve raf tahtası yüzeyleri. */
+.parchment-frame {
+  border: 1px solid var(--c-frame-line);
+  background:
+    linear-gradient(155deg, var(--c-paper-bright) 0%, var(--c-frame) 46%, var(--c-frame-deep) 100%);
+  box-shadow:
+    0 22px 55px -28px var(--c-shadow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+
+[data-theme="evening"] .parchment-frame {
+  box-shadow:
+    0 22px 55px -24px rgba(0, 0, 0, 0.75),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+.shelf-interior {
+  background-color: var(--c-shelf);
+  background-image:
+    radial-gradient(110% 90% at 50% 0%, var(--shelf-inner-glow) 0%, transparent 56%),
+    linear-gradient(180deg, var(--c-shelf-deep) 0%, var(--c-shelf) 44%, #151b25 100%);
+  box-shadow:
+    inset 0 18px 26px -12px var(--shelf-shadow-color),
+    inset 0 -12px 22px -12px var(--shelf-shadow-color);
+}
+
+.shelf-board {
+  border-radius: 3px 3px 5px 5px;
+  background: linear-gradient(
+    180deg,
+    var(--c-shelf-edge) 0%,
+    var(--c-shelf-bevel) 16%,
+    var(--c-shelf-bevel) 42%,
+    #1a212c 100%
+  );
+  box-shadow:
+    0 10px 16px -6px rgba(0, 0, 0, 0.58),
+    inset 0 1px 0 rgba(255, 255, 255, 0.15),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.3);
+}
+
+/* Hafif film greni. Döşemeli PNG data URI kullanır. */
+.bg-noise {
+  background-image: var(--noise-texture);
+  background-repeat: repeat;
+  background-size: 64px 64px;
+}
+
+.noise-overlay {
+  position: relative;
+}
+
+.noise-overlay::after {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  background-image: var(--noise-texture);
+  background-repeat: repeat;
+  background-size: 64px 64px;
+  mix-blend-mode: soft-light;
+  opacity: 0.07;
+  pointer-events: none;
+  content: "";
+}
+
+/* 3B kitap ve perspektif yardımcıları. */
+.perspective-shelf {
+  perspective: 1400px;
+  perspective-origin: 50% 35%;
+}
+
+.perspective-book {
+  perspective: 800px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.book-3d {
+  position: relative;
+  transform-style: preserve-3d;
+  transform: rotateY(var(--book-angle, -24deg));
+  transition: transform 0.36s cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .book-3d:hover {
+    transform: rotateY(var(--book-angle-hover, -10deg)) translateZ(8px);
+  }
+}
+
+.book-3d:focus-visible,
+.book-3d.is-active {
+  transform: rotateY(var(--book-angle-hover, -10deg)) translateZ(8px);
+}
+
+.book-cover-face {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 2px 5px 5px 2px;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+/* Kitap sırtı kavisli gölgelendirme. Renk alttaki zeminden gelir. */
+.spine-curvature {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+.spine-curvature::before,
+.spine-curvature::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  content: "";
+}
+
+.spine-curvature::before {
+  z-index: 1;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.4) 0%,
+    rgba(0, 0, 0, 0.1) 7%,
+    rgba(255, 255, 255, 0.17) 15%,
+    rgba(255, 255, 255, 0.04) 30%,
+    transparent 48%,
+    rgba(255, 255, 255, 0.05) 76%,
+    rgba(0, 0, 0, 0.2) 91%,
+    rgba(0, 0, 0, 0.45) 100%
+  );
+}
+
+.spine-curvature::after {
+  z-index: 2;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    transparent 7%,
+    transparent 92%,
+    rgba(0, 0, 0, 0.22) 100%
+  );
+}
+
+/* Sayfa kenarı: ince kâğıt yaprağı çizgileri. */
+.paper-edge {
+  background-color: var(--c-paper-bright);
+  background-image: repeating-linear-gradient(
+    180deg,
+    rgba(122, 98, 66, 0.24) 0,
+    rgba(122, 98, 66, 0.24) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+.paper-edge-vertical {
+  background-color: var(--c-paper-bright);
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(122, 98, 66, 0.24) 0,
+    rgba(122, 98, 66, 0.24) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+/* Sıcak pirinç ve lamba ışığı yardımcıları. */
+.brass-text {
+  color: var(--c-brass);
+}
+
+.amber-glow {
+  color: var(--c-amber);
+  text-shadow:
+    0 0 14px var(--c-amber-soft),
+    0 0 34px rgba(255, 180, 94, 0.18);
+}
+
+.title-shadow {
+  text-shadow: 0 2px 18px var(--c-amber-soft);
+}
+
+/* Yalnızca transform ve opacity kullanan hafif animasyonlar. */
+@keyframes candle-flame-flicker {
+  0%,
+  100% {
+    opacity: 0.94;
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(-1deg);
+  }
+  22% {
+    opacity: 1;
+    transform: translate3d(0.6px, -0.6px, 0) scale(1.04, 0.97) rotate(1.4deg);
+  }
+  48% {
+    opacity: 0.88;
+    transform: translate3d(-0.6px, -0.2px, 0) scale(0.97, 1.05) rotate(-1.5deg);
+  }
+  72% {
+    opacity: 0.98;
+    transform: translate3d(0.3px, -0.8px, 0) scale(1.03, 0.96) rotate(0.9deg);
+  }
+}
+
+.candle-flame {
+  transform-origin: 50% 100%;
+  animation: candle-flame-flicker 2.7s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes candle-halo {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(1) translateZ(0);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.045) translateZ(0);
+  }
+}
+
+.candle-halo {
+  animation: candle-halo 3.1s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes fairy-twinkle {
+  0%,
+  100% {
+    opacity: 0.5;
+    transform: scale(0.92) translateZ(0);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08) translateZ(0);
+  }
+}
+
+.fairy-light {
+  animation: fairy-twinkle var(--twinkle-duration, 3.4s) ease-in-out infinite;
+  animation-delay: var(--twinkle-delay, 0s);
+  will-change: transform, opacity;
+}
+
+@keyframes vinyl-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.vinyl-disc {
+  animation: vinyl-spin 5.5s linear infinite;
+  will-change: transform;
+}
+
+.vinyl-disc.is-paused {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .candle-flame,
+  .candle-halo,
+  .fairy-light,
+  .vinyl-disc {
+    animation: none !important;
+  }
+
+  .book-3d,
+  .book-3d:hover,
+  .book-3d:focus-visible,
+  .book-3d.is-active {
+    transform: none !important;
+  }
+}
+
+/* ——— Kitaplık sahnesi, kitap sırtı ve süs öğeleri ——— */
+
+/* Kitaplık gövdesi: koyu ceviz kaplama ve iç gölge. */
+.bookcase-carcass {
+  background:
+    linear-gradient(180deg, #303846 0%, #252d39 9%, #1d2531 55%, #161d28 100%);
+  box-shadow:
+    0 30px 55px -28px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.13),
+    inset 2px 0 0 rgba(255, 255, 255, 0.04),
+    inset -2px 0 0 rgba(0, 0, 0, 0.28);
+}
+
+/* Üst korniş ve iç köşe gölgeleri. */
+.bookcase-crown {
+  background:
+    linear-gradient(180deg, #3a4353 0%, #2b3341 38%, #1f2733 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 6px 10px -4px rgba(0, 0, 0, 0.55);
+}
+
+.bookcase-side-shadow {
+  box-shadow:
+    inset 12px 0 16px -12px rgba(0, 0, 0, 0.7),
+    inset -12px 0 16px -12px rgba(0, 0, 0, 0.7);
+}
+
+/* Yatay raf kaydırma çubuğu koyu zemin üzerinde ince kalır. */
+.shelf-row-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+
+.shelf-row-scroll::-webkit-scrollbar {
+  height: 5px;
+}
+
+.shelf-row-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.22);
+}
+
+/* Kitap sırtı kâğıt dokusu: hafif data-URI gren. */
+.book-grain {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28'%3E%3Cg fill='%23ffffff' fill-opacity='.06'%3E%3Ccircle cx='2' cy='4' r='.7'/%3E%3Ccircle cx='14' cy='9' r='.6'/%3E%3Ccircle cx='22' cy='3' r='.5'/%3E%3Ccircle cx='8' cy='18' r='.6'/%3E%3Ccircle cx='19' cy='15' r='.7'/%3E%3Ccircle cx='26' cy='22' r='.5'/%3E%3Ccircle cx='5' cy='25' r='.6'/%3E%3Ccircle cx='13' cy='26' r='.5'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 28px 28px;
+}
+
+/* Dikey sırt yazısı. Uzun başlıklar taşmadan kırpılır. */
+.book-spine-title {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1;
+}
+
+.book-spine-author {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1;
+}
+
+/* Açık kitap kapağı yüzeyi. */
+.book-cover-panel {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  left: 100%;
+  width: 104px;
+  transform-origin: left center;
+  transform: rotateY(-90deg);
+  border-radius: 1px 4px 4px 1px;
+  overflow: hidden;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  box-shadow: 10px 12px 18px -6px rgba(0, 0, 0, 0.55);
+}
+
+/* Kedi kuyruğu sallanması. */
+@keyframes cat-tail-wiggle {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(16deg);
+  }
+  55% {
+    transform: rotate(-12deg);
+  }
+  80% {
+    transform: rotate(7deg);
+  }
+}
+
+.cat-tail {
+  transform-box: view-box;
+  transform-origin: 69px 76px;
+}
+
+.is-wiggling .cat-tail {
+  animation: cat-tail-wiggle 0.62s ease-in-out;
+}
+
+/* Çay buharı. */
+@keyframes steam-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(3px) scaleY(0.92);
+  }
+  35% {
+    opacity: 0.72;
+  }
+  70% {
+    opacity: 0.32;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-8px) scaleY(1.08);
+  }
+}
+
+.steam-wisp {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: steam-rise 4s ease-in-out infinite;
+}
+
+/* Bazı dekor öğeleri için hafif nefes alma. */
+@keyframes decor-sway {
+  0%,
+  100% {
+    transform: rotate(-1.2deg);
+  }
+  50% {
+    transform: rotate(1.2deg);
+  }
+}
+
+.tulip-sway {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: decor-sway 5.2s ease-in-out infinite;
+}
+
+/* Barkod tarayıcı ışık çizgisi. Sabit yükseklikte translateY kullanır. */
+@keyframes scan-sweep {
+  0% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(184px);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+
+.scan-sweep {
+  animation: scan-sweep 2.6s ease-in-out infinite;
+  will-change: transform;
+}
+
+/* Sırt rengi geçişli arka planlar için yardımcı. */
+.spine-cover-shade {
+  background-image: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.34) 0%,
+    rgba(255, 255, 255, 0.1) 10%,
+    transparent 34%,
+    transparent 76%,
+    rgba(0, 0, 0, 0.22) 100%
+  );
+}
+
+/* Masaüstünde koyu ortam tuvali üzerinde duran parşömen sayfa kabuğu. */
+@media (min-width: 1024px) {
+  body {
+    background-color: #11161f;
+    background-image:
+      radial-gradient(70% 55% at 50% 0%, #1b2330 0%, transparent 66%),
+      radial-gradient(55% 45% at 50% 100%, rgba(255, 180, 94, 0.08) 0%, transparent 72%);
+  }
+
+  .app-shell {
+    border: 1px solid var(--c-frame-line);
+    border-radius: 34px;
+    background-color: var(--c-frame);
+    background-image:
+      radial-gradient(120% 70% at 50% -10%, var(--c-frame-deep) 0%, transparent 62%),
+      radial-gradient(80% 50% at 50% 110%, var(--c-amber-soft) 0%, transparent 68%);
+    box-shadow:
+      0 44px 90px -42px rgba(0, 0, 0, 0.85),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+}
